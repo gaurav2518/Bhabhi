@@ -222,7 +222,6 @@ export const useStore = create<AppStore>((set, get) => ({
         });
       } else if (e.type === 'PLAYER_OUT') {
         const msg = `🎉 ${getName(e.seat)} is SAFE and OUT (Finish #${e.finishPosition})!`;
-        get().addToast(msg, 'out');
         newLogs.push({
           id: Math.random().toString(36).substring(2, 9),
           trickNumber: currentTrick,

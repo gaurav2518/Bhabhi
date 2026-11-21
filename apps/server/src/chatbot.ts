@@ -18,6 +18,18 @@ export function getDealerChatbotReply(
 ): string | null {
   const q = userText.trim().toLowerCase();
 
+  // ONLY reply if explicitly asked via slash command (/rules, /cards, etc.) or addressed to the bot
+  const isExplicitlyForBot =
+    q.startsWith('/') ||
+    q.includes('@dealer') ||
+    q.includes('@bot') ||
+    q.includes('pandit') ||
+    q.startsWith('dealer');
+
+  if (!isExplicitlyForBot) {
+    return null;
+  }
+
   // 1. Rules Queries
   if (
     q.includes('rule') ||

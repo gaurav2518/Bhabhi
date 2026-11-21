@@ -432,11 +432,25 @@ io.on('connection', (socket: Socket) => {
           existingPlayer.disconnectTimeout = undefined;
         }
 
+        // Reclaim seat if it was temporarily converted to bot
+        if (existingPlayer.isBot) {
+          existingPlayer.isBot = false;
+          existingPlayer.name = existingPlayer.name.replace(/\s*\(Bot\)$/, '');
+        }
+
         existingPlayer.connected = true;
         existingPlayer.socketId = socket.id;
         socketToRoom.set(socket.id, { code, token: existingPlayer.token });
         socket.join(code);
         checkEmptyRoom(room);
+
+        // If it was this player's turn, cancel any pending bot move timer
+        if (room.status === 'playing' && room.gameState && room.gameState.turnSeat === existingPlayer.seat) {
+          if (room.botTurnTimer) {
+            clearTimeout(room.botTurnTimer);
+            room.botTurnTimer = undefined;
+          }
+        }
 
         const res = { ok: true, code, token: existingPlayer.token, seat: existingPlayer.seat };
         if (typeof callback === 'function') callback(res);
@@ -731,6 +745,12 @@ io.on('connection', (socket: Socket) => {
       } else {
         player.connected = false;
         player.socketId = null;
+        // Convert to bot immediately so other players aren't blocked waiting
+        player.isBot = true;
+        player.name = `${player.name.replace(/\s*\(Bot\)$/, '')} (Bot)`;
+        if (room.gameState && room.gameState.turnSeat === player.seat) {
+          triggerTurn(room);
+        }
       }
     }
 

@@ -13,11 +13,7 @@ import type { ChatMessage, GameOverData, GameEvent, PublicGameState, RoomState }
 
 export const App: React.FC = () => {
   const {
-    roomCode,
-    playerToken,
-    playerName,
     roomState,
-    setSession,
     clearSession,
     setRoomState,
     setGameState,
@@ -34,20 +30,43 @@ export const App: React.FC = () => {
   useEffect(() => {
     socket.connect();
 
-    // Auto-reconnect if token exists
-    if (roomCode && playerToken) {
-      socket.emit(
-        'room:join',
-        { code: roomCode, token: playerToken, name: playerName },
-        (res: any) => {
-          if (res && res.ok) {
-            setSession(res.code, res.token, res.seat);
-          } else {
-            clearSession();
+    const attemptRejoin = () => {
+      const { roomCode: curCode, playerToken: curToken, playerName: curName } = useStore.getState();
+      if (curCode && curToken && socket.connected) {
+        socket.emit(
+          'room:join',
+          { code: curCode, token: curToken, name: curName },
+          (res: any) => {
+            if (res && res.ok) {
+              useStore.getState().setSession(res.code, res.token, res.seat);
+            } else if (res?.error === 'Room not found') {
+              useStore.getState().clearSession();
+            }
           }
-        }
-      );
+        );
+      }
+    };
+
+    const onConnect = () => {
+      attemptRejoin();
+    };
+
+    if (socket.connected) {
+      attemptRejoin();
     }
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        if (!socket.connected) {
+          socket.connect();
+        } else {
+          attemptRejoin();
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleVisibility);
 
     const onRoomState = (state: RoomState) => {
       setRoomState(state);
@@ -75,12 +94,15 @@ export const App: React.FC = () => {
     };
 
     const onError = (err: { message: string }) => {
+      if (err.message === 'Room not found') {
+        clearSession();
+      }
       setError(err.message);
       addToast(`⚠️ ${err.message}`, 'info');
     };
 
     const onDisconnect = () => {
-      addToast('Disconnected from server. Reconnecting...', 'info');
+      // Background / tab-switch disconnect is normal; socket automatically reconnects
     };
 
     const onChatMessage = (msg: ChatMessage) => {
@@ -91,6 +113,7 @@ export const App: React.FC = () => {
       setChatHistory(payload.messages || []);
     };
 
+    socket.on('connect', onConnect);
     socket.on('room:state', onRoomState);
     socket.on('game:state', onGameState);
     socket.on('game:over', onGameOver);
@@ -100,6 +123,9 @@ export const App: React.FC = () => {
     socket.on('disconnect', onDisconnect);
 
     return () => {
+      socket.off('connect', onConnect);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleVisibility);
       socket.off('room:state', onRoomState);
       socket.off('game:state', onGameState);
       socket.off('game:over', onGameOver);

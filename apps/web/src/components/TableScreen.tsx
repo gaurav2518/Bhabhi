@@ -44,7 +44,10 @@ export const TableScreen: React.FC = () => {
     showCardNumbersOnly,
     toggleCardNumbersOnly,
     addToast,
+    clearSession,
   } = useStore();
+
+  const [showLeaveConfirm, setShowLeaveConfirm] = React.useState(false);
 
   const isMyTurn = gameState ? gameState.turnSeat === mySeat : false;
   const legalSet = useMemo(() => new Set(legalCardIds), [legalCardIds]);
@@ -189,6 +192,11 @@ export const TableScreen: React.FC = () => {
     }
   };
 
+  const handleConfirmLeave = () => {
+    socket.emit('room:leave');
+    clearSession();
+  };
+
   // Helper for opponent seat positioning around the table
   const getOpponentPosition = (seat: Seat) => {
     const effectiveMySeat = mySeat ?? 0;
@@ -307,6 +315,14 @@ export const TableScreen: React.FC = () => {
 
           <button className="control-pill" onClick={() => setShowRules(true)} title="Rules">
             📖 <span className="control-label">Rules</span>
+          </button>
+
+          <button
+            className="control-pill control-pill-danger"
+            onClick={() => setShowLeaveConfirm(true)}
+            title="Leave Table"
+          >
+            🚪 <span className="control-label">Leave</span>
           </button>
         </div>
       </header>
@@ -604,6 +620,32 @@ export const TableScreen: React.FC = () => {
           </div>
         )}
       </footer>
+
+      {/* Leave Table Confirmation Modal */}
+      {showLeaveConfirm && (
+        <div className="modal-backdrop-luxury" onClick={() => setShowLeaveConfirm(false)}>
+          <motion.div
+            className="leave-confirm-dialog"
+            initial={{ scale: 0.9, opacity: 0 }}
+            animate={{ scale: 1, opacity: 1 }}
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="leave-dialog-icon">🚪</div>
+            <h3>Leave This Match?</h3>
+            <p>
+              If you leave now, an AI bot will automatically take over your seat so the game can continue for everyone else.
+            </p>
+            <div className="leave-dialog-actions">
+              <button className="btn-cancel-leave" onClick={() => setShowLeaveConfirm(false)}>
+                Stay & Play
+              </button>
+              <button className="btn-confirm-leave" onClick={handleConfirmLeave}>
+                Yes, Leave Game
+              </button>
+            </div>
+          </motion.div>
+        </div>
+      )}
     </div>
   );
 };
