@@ -828,6 +828,7 @@ html, body {
 
 .card-hand-wrapper {
   position: relative;
+  flex-shrink: 0;
   transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.3, 1);
 }
 
@@ -2560,16 +2561,24 @@ html, body {
   .felt-text { font-size: 0.72rem; letter-spacing: 0.15em; }
 
   /* Opponent Seat Pods */
-  .seat-pod { transform: translate(-50%, -50%) scale(0.85); }
-  .seat-avatar { width: 36px; height: 36px; font-size: 1.1rem; }
-  .seat-badge-box { padding: 0.12rem 0.4rem; min-width: 58px; }
-  .seat-name { max-width: 62px; font-size: 0.65rem; }
-  .status-pill { font-size: 0.52rem; padding: 0.05rem 0.25rem; }
+  .seat-pod { transform: translate(-50%, -50%) scale(0.78); }
+  .seat-avatar { width: 32px; height: 32px; font-size: 1rem; }
+  .seat-badge-box { padding: 0.1rem 0.3rem; min-width: 48px; max-width: 64px; }
+  .seat-name { max-width: 52px; font-size: 0.6rem; }
+  .deck-number-bold { font-size: 0.82rem; }
+  .deck-unit-tag { font-size: 0.5rem; }
+  .status-pill { font-size: 0.5rem; padding: 0.05rem 0.2rem; }
 
   /* Center Trick Arena */
-  .center-trick-arena { transform: scale(0.84); margin-top: 2rem; }
-  .trick-gold-ring { min-width: 155px; padding: 0.3rem 0.5rem; gap: 0.35rem; }
-  .card-md { width: 44px; height: 65px; }
+  .center-trick-arena { transform: scale(0.82); margin-top: 1.8rem; }
+  .trick-gold-ring { min-width: 150px; padding: 0.25rem 0.45rem; gap: 0.3rem; }
+  .card-md { width: 42px; height: 62px; }
+
+  /* Expanded Arena in Spectator Mode */
+  .table-arena.spectator-arena-expanded {
+    max-height: 54vh;
+    min-height: 310px;
+  }
 
   /* Bottom Player Hand on Mobile */
   .player-deck-tray {
@@ -2606,19 +2615,96 @@ html, body {
     align-items: flex-end;
     justify-content: center;
     min-width: min-content;
-    padding: 0.85rem 1.25rem 0.25rem 1.25rem;
+    padding: 0.5rem 1rem 0.2rem 1rem;
   }
-  .card-lg { width: 52px; height: 78px; }
+  .card-lg { width: 50px; height: 75px; }
 
   /* Playable Cards Pop Up on Mobile */
   .card-hand-wrapper.hand-card-legal {
-    transform: translateY(-14px);
+    transform: translateY(-8px);
     transition: transform 0.25s ease;
   }
   .card-hand-wrapper.hand-card-legal .artisan-card {
     border: 2px solid #ffd700;
-    box-shadow: 0 0 16px rgba(255, 215, 0, 0.95), 0 4px 12px rgba(0, 0, 0, 0.6);
+    box-shadow: 0 0 14px rgba(255, 215, 0, 0.9), 0 4px 10px rgba(0, 0, 0, 0.5);
   }
+
+  /* Spectator Dock for Safe Players */
+  .spectator-dock-container {
+    width: 100%;
+    max-width: 500px;
+    margin: 0 auto;
+    padding: 0.35rem 0.5rem;
+  }
+  .spectator-card {
+    background: rgba(10, 15, 26, 0.92);
+    border: 1.5px solid rgba(212, 175, 55, 0.4);
+    border-radius: 14px;
+    padding: 0.5rem 0.75rem;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+    backdrop-filter: blur(8px);
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+  .spectator-banner {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .spectator-trophy {
+    font-size: 1.5rem;
+  }
+  .spectator-title-wrap {
+    display: flex;
+    flex-direction: column;
+  }
+  .spectator-title {
+    font-size: 0.82rem;
+    font-weight: 900;
+    color: #10b981;
+    letter-spacing: 0.05em;
+  }
+  .spectator-rank {
+    font-size: 0.68rem;
+    color: #94a3b8;
+  }
+  .spectator-standings-scroll {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    overflow-x: auto;
+    padding: 0.2rem 0;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .spectator-standings-scroll::-webkit-scrollbar { display: none; }
+  .spectator-player-chip {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    background: rgba(15, 23, 42, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    padding: 0.2rem 0.45rem;
+    border-radius: 8px;
+    white-space: nowrap;
+    font-size: 0.65rem;
+  }
+  .spectator-player-chip.chip-safe {
+    border-color: rgba(16, 185, 129, 0.5);
+    background: rgba(16, 185, 129, 0.1);
+  }
+  .spectator-player-chip.chip-me {
+    border-color: #ffd700;
+  }
+  .spectator-player-chip.chip-turn {
+    border-color: #f59e0b;
+    box-shadow: 0 0 8px rgba(245, 158, 11, 0.4);
+  }
+  .chip-avatar { font-size: 0.85rem; }
+  .chip-name { font-weight: 700; color: #f1f5f9; }
+  .chip-status-safe { color: #34d399; font-weight: 800; }
+  .chip-status-cards { color: #f87171; font-weight: 700; }
 
   /* Lobby Mobile Improvements */
   .lobby-viewport {

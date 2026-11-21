@@ -206,37 +206,56 @@ export const TableScreen: React.FC = () => {
     const isMobile = typeof window !== 'undefined' && window.innerWidth <= 600;
 
     if (isMobile) {
-      // Mobile-optimized ergonomic layout (keeps seats safely away from center trick cards)
-      if (opponentCount === 1) {
-        return { left: '50%', top: '16%' };
+      // Mobile perimeter layout wrapping left, top, and right of the oval table
+      // (Guarantees zero overlapping for 1 to 7 opponents)
+      const mobileLayouts: Record<number, Array<{ left: string; top: string }>> = {
+        1: [{ left: '50%', top: '14%' }],
+        2: [
+          { left: '20%', top: '20%' },
+          { left: '80%', top: '20%' },
+        ],
+        3: [
+          { left: '16%', top: '34%' },
+          { left: '50%', top: '13%' },
+          { left: '84%', top: '34%' },
+        ],
+        4: [
+          { left: '15%', top: '48%' },
+          { left: '26%', top: '16%' },
+          { left: '74%', top: '16%' },
+          { left: '85%', top: '48%' },
+        ],
+        5: [
+          { left: '15%', top: '56%' },
+          { left: '18%', top: '25%' },
+          { left: '50%', top: '12%' },
+          { left: '82%', top: '25%' },
+          { left: '85%', top: '56%' },
+        ],
+        6: [
+          { left: '14%', top: '64%' },
+          { left: '15%', top: '36%' },
+          { left: '32%', top: '14%' },
+          { left: '68%', top: '14%' },
+          { left: '85%', top: '36%' },
+          { left: '86%', top: '64%' },
+        ],
+        7: [
+          { left: '14%', top: '68%' },
+          { left: '13%', top: '42%' },
+          { left: '25%', top: '17%' },
+          { left: '50%', top: '11%' },
+          { left: '75%', top: '17%' },
+          { left: '87%', top: '42%' },
+          { left: '86%', top: '68%' },
+        ],
+      };
+
+      const layout = mobileLayouts[opponentCount];
+      if (layout && layout[relIndex - 1]) {
+        return layout[relIndex - 1];
       }
-      if (opponentCount === 2) {
-        return relIndex === 1
-          ? { left: '24%', top: '18%' }
-          : { left: '76%', top: '18%' };
-      }
-      if (opponentCount === 3) {
-        if (relIndex === 1) return { left: '16%', top: '25%' };
-        if (relIndex === 2) return { left: '50%', top: '14%' };
-        return { left: '84%', top: '25%' };
-      }
-      if (opponentCount === 4) {
-        const positions = [
-          { left: '15%', top: '28%' },
-          { left: '36%', top: '15%' },
-          { left: '64%', top: '15%' },
-          { left: '85%', top: '28%' },
-        ];
-        return positions[relIndex - 1] || { left: '50%', top: '15%' };
-      }
-      // 5 to 7 opponents: arch along top 185deg -> 355deg
-      const startAngle = 185 * (Math.PI / 180);
-      const endAngle = 355 * (Math.PI / 180);
-      const step = (endAngle - startAngle) / Math.max(opponentCount - 1, 1);
-      const angle = startAngle + (relIndex - 1) * step;
-      const left = 50 + 40 * Math.cos(angle);
-      const top = 25 + 16 * Math.sin(angle);
-      return { left: `${left}%`, top: `${top}%` };
+      return { left: '50%', top: '14%' };
     }
 
     // Desktop wide layout
@@ -328,7 +347,7 @@ export const TableScreen: React.FC = () => {
       </header>
 
       {/* Main Table Arena */}
-      <main className="table-arena">
+      <main className={`table-arena ${myPlayerState?.out ? 'spectator-arena-expanded' : ''}`}>
         {/* Luxury Padded Leather Rail */}
         <div className="poker-table-rail">
           {/* Wooden Bevel & Gold Inlay Ring */}
@@ -546,11 +565,56 @@ export const TableScreen: React.FC = () => {
           </div>
         </div>
 
-        {/* Interactive Player Hand with Suit Filter Tabs */}
-        {!myPlayerState?.out && (
+        {/* Interactive Player Hand or Spectator Standings Dock */}
+        {myPlayerState?.out ? (
+          <div className="spectator-dock-container">
+            <div className="spectator-card">
+              <div className="spectator-banner">
+                <span className="spectator-trophy">🏆</span>
+                <div className="spectator-title-wrap">
+                  <span className="spectator-title">YOU ARE SAFE!</span>
+                  <span className="spectator-rank">
+                    Finished in Rank #{myPlayerState.finishPosition || 1} • Spectating Match
+                  </span>
+                </div>
+              </div>
+
+              <div className="spectator-standings-scroll">
+                {roomState.players.map(p => {
+                  const state = gameState.players.find(gp => gp.seat === p.seat);
+                  const isMe = p.seat === mySeat;
+                  const isSafe = !!state?.out;
+                  const nameMatch = p.name.match(/^(\p{Extended_Pictographic}|\S+)\s+(.+)$/u);
+                  const avatar = p.isBot ? '🤖' : (nameMatch ? nameMatch[1] : '👤');
+                  const name = nameMatch ? nameMatch[2] : p.name;
+                  const isCurrentTurn = gameState.turnSeat === p.seat;
+
+                  return (
+                    <div
+                      key={p.seat}
+                      className={`spectator-player-chip ${isSafe ? 'chip-safe' : 'chip-active'} ${
+                        isMe ? 'chip-me' : ''
+                      } ${isCurrentTurn ? 'chip-turn' : ''}`}
+                    >
+                      <span className="chip-avatar">{avatar}</span>
+                      <span className="chip-name">{name}</span>
+                      {isSafe ? (
+                        <span className="chip-status-safe">Safe #{state?.finishPosition}</span>
+                      ) : (
+                        <span className="chip-status-cards">
+                          {state?.handSize} Cards {isCurrentTurn && '• Turn'}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        ) : (
           <div className="hand-dock-container">
-            {/* Quick Suit Filter Tabs when player holds more than 6 cards */}
-            {sortedHand.length > 6 && (
+            {/* Quick Suit Filter Tabs when player holds more than 5 cards */}
+            {sortedHand.length > 5 && (
               <div className="suit-filter-nav">
                 <button
                   type="button"
