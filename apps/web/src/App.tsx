@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { socket } from './socket';
 import { useStore } from './store';
 import { HomeScreen } from './components/HomeScreen';
@@ -13,6 +13,8 @@ import type { ChatMessage, GameOverData, GameEvent, PublicGameState, RoomState }
 
 export const App: React.FC = () => {
   const {
+    roomCode,
+    playerToken,
     roomState,
     clearSession,
     setRoomState,
@@ -27,24 +29,68 @@ export const App: React.FC = () => {
     setError,
   } = useStore();
 
+  const [isRejoining, setIsRejoining] = useState<boolean>(
+    () => Boolean(roomCode && playerToken && !roomState)
+  );
+  const rejoinInFlightRef = useRef<boolean>(false);
+  const rejoinTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
   useEffect(() => {
     socket.connect();
 
     const attemptRejoin = () => {
-      const { roomCode: curCode, playerToken: curToken, playerName: curName } = useStore.getState();
-      if (curCode && curToken && socket.connected) {
-        socket.emit(
-          'room:join',
-          { code: curCode, token: curToken, name: curName },
-          (res: any) => {
-            if (res && res.ok) {
-              useStore.getState().setSession(res.code, res.token, res.seat);
-            } else if (res?.error === 'Room not found') {
-              useStore.getState().clearSession();
+      const { roomCode: curCode, playerToken: curToken, playerName: curName, roomState: curRoom } = useStore.getState();
+
+      if (!curCode || !curToken) {
+        setIsRejoining(false);
+        return;
+      }
+
+      // If room is already active and connected, do not spam rejoin
+      if (curRoom && curRoom.code === curCode && socket.connected) {
+        setIsRejoining(false);
+        return;
+      }
+
+      if (!socket.connected) {
+        return; // Will fire on 'connect' event
+      }
+
+      if (rejoinInFlightRef.current) return;
+      rejoinInFlightRef.current = true;
+      setIsRejoining(true);
+
+      // Auto-fallback timeout: if server doesn't respond in 6s, clear stale session
+      if (rejoinTimeoutRef.current) clearTimeout(rejoinTimeoutRef.current);
+      rejoinTimeoutRef.current = setTimeout(() => {
+        rejoinInFlightRef.current = false;
+        setIsRejoining(false);
+        const stateNow = useStore.getState();
+        if (!stateNow.roomState) {
+          stateNow.clearSession();
+          stateNow.addToast('Could not restore previous table session. Returning to Home.', 'info');
+        }
+      }, 6000);
+
+      socket.emit(
+        'room:join',
+        { code: curCode, token: curToken, name: curName },
+        (res: any) => {
+          if (rejoinTimeoutRef.current) clearTimeout(rejoinTimeoutRef.current);
+          rejoinInFlightRef.current = false;
+          setIsRejoining(false);
+
+          if (res && res.ok) {
+            useStore.getState().setSession(res.code, res.token, res.seat);
+          } else {
+            // Any failure (Room not found, Session expired, etc.): clean up stale localStorage
+            useStore.getState().clearSession();
+            if (res?.error) {
+              useStore.getState().addToast(`Session ended: ${res.error}`, 'info');
             }
           }
-        );
-      }
+        }
+      );
     };
 
     const onConnect = () => {
@@ -69,6 +115,7 @@ export const App: React.FC = () => {
     window.addEventListener('focus', handleVisibility);
 
     const onRoomState = (state: RoomState) => {
+      setIsRejoining(false);
       setRoomState(state);
       if (state.status === 'playing') {
         setGameOver(null);
@@ -81,6 +128,7 @@ export const App: React.FC = () => {
       events: GameEvent[];
       turnDeadline?: number;
     }) => {
+      setIsRejoining(false);
       setGameState(
         payload.gameState,
         payload.legalCardIds,
@@ -94,15 +142,22 @@ export const App: React.FC = () => {
     };
 
     const onError = (err: { message: string }) => {
-      if (err.message === 'Room not found') {
+      const msg = err.message || '';
+      if (
+        msg === 'Room not found' ||
+        msg.includes('Session expired') ||
+        msg.includes('Game already in progress') ||
+        msg.includes('Room is full')
+      ) {
         clearSession();
+        setIsRejoining(false);
       }
-      setError(err.message);
-      addToast(`⚠️ ${err.message}`, 'info');
+      setError(msg);
+      addToast(`⚠️ ${msg}`, 'info');
     };
 
     const onDisconnect = () => {
-      // Background / tab-switch disconnect is normal; socket automatically reconnects
+      // Normal network fluctuation; socket automatically reconnects
     };
 
     const onChatMessage = (msg: ChatMessage) => {
@@ -123,6 +178,7 @@ export const App: React.FC = () => {
     socket.on('disconnect', onDisconnect);
 
     return () => {
+      if (rejoinTimeoutRef.current) clearTimeout(rejoinTimeoutRef.current);
       socket.off('connect', onConnect);
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('focus', handleVisibility);
@@ -142,6 +198,31 @@ export const App: React.FC = () => {
         <div className="global-error-banner" onClick={() => setError(null)}>
           <span>{errorMessage}</span>
           <button className="error-close">✕</button>
+        </div>
+      )}
+
+      {/* Restoring Session / Rejoining Modal Overlay */}
+      {isRejoining && !roomState && (
+        <div className="reconnecting-overlay">
+          <div className="reconnecting-card">
+            <div className="reconnecting-spinner" />
+            <h3 className="reconnecting-title">Restoring Table Session...</h3>
+            <p className="reconnecting-sub">
+              Connecting back to Room <strong>{roomCode}</strong>
+            </p>
+            <button
+              type="button"
+              className="btn-cancel-rejoin"
+              onClick={() => {
+                if (rejoinTimeoutRef.current) clearTimeout(rejoinTimeoutRef.current);
+                rejoinInFlightRef.current = false;
+                clearSession();
+                setIsRejoining(false);
+              }}
+            >
+              ✕ Cancel & Start Fresh
+            </button>
+          </div>
         </div>
       )}
 

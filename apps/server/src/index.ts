@@ -460,9 +460,18 @@ io.on('connection', (socket: Socket) => {
         broadcastRoomState(room);
         if (room.status === 'playing' && room.gameState) {
           broadcastGameState(room);
+        } else if (room.status === 'finished' && room.gameState) {
+          broadcastGameState(room);
+          broadcastGameOver(room);
         }
         return;
       }
+
+      // Token provided was not found in this room (seat held expired or invalid session)
+      const err = { ok: false, error: 'Session expired or player removed' };
+      if (typeof callback === 'function') callback(err);
+      socket.emit('error', { message: 'Session expired or player removed' });
+      return;
     }
 
     // New join
