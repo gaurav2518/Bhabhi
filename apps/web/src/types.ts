@@ -1,4 +1,4 @@
-import type { Card, GameEvent, PublicGameState, Seat, Suit } from '@bhabhi/engine';
+import type { Card, GameEvent, PublicGameState, Seat, Suit, TrickPlay } from '@bhabhi/engine';
 
 export interface RoomPlayer {
   seat: Seat;
@@ -13,6 +13,8 @@ export interface RoomState {
   status: 'waiting' | 'playing' | 'finished';
   turnTimerSeconds?: number;
   players: RoomPlayer[];
+  /** Our own current seat (sent per-socket; seats renumber when someone leaves the lobby). */
+  yourSeat?: Seat;
 }
 
 export interface GameOverData {
@@ -36,4 +38,4 @@ export interface ChatMessage {
   isDealer?: boolean;
 }
 
-export type { Card, GameEvent, PublicGameState, Seat, Suit };
+export type { Card, GameEvent, PublicGameState, Seat, Suit, TrickPlay };

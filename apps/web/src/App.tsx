@@ -38,7 +38,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     socket.connect();
 
-    const attemptRejoin = () => {
+    const attemptRejoin = (force = false) => {
       const { roomCode: curCode, playerToken: curToken, playerName: curName, roomState: curRoom } = useStore.getState();
 
       if (!curCode || !curToken) {
@@ -46,8 +46,9 @@ export const App: React.FC = () => {
         return;
       }
 
-      // If room is already active and connected, do not spam rejoin
-      if (curRoom && curRoom.code === curCode && socket.connected) {
+      // If room is already active on this same connection, do not spam rejoin.
+      // After a (re)connect the server sees a brand-new socket, so we must always rejoin then.
+      if (!force && curRoom && curRoom.code === curCode && socket.connected) {
         setIsRejoining(false);
         return;
       }
@@ -94,11 +95,11 @@ export const App: React.FC = () => {
     };
 
     const onConnect = () => {
-      attemptRejoin();
+      attemptRejoin(true);
     };
 
     if (socket.connected) {
-      attemptRejoin();
+      attemptRejoin(true);
     }
 
     const handleVisibility = () => {
@@ -127,13 +128,17 @@ export const App: React.FC = () => {
       legalCardIds: string[];
       events: GameEvent[];
       turnDeadline?: number;
+      eventSeq?: number;
+      eventsTrickNumber?: number;
     }) => {
       setIsRejoining(false);
       setGameState(
         payload.gameState,
         payload.legalCardIds,
         payload.events,
-        payload.turnDeadline
+        payload.turnDeadline,
+        payload.eventSeq,
+        payload.eventsTrickNumber
       );
     };
 
