@@ -186,7 +186,7 @@ export function applyMove(
 
     const pickupSeat = highestLedPlay.seat;
     nextPlayers[pickupSeat]!.hand.push(...allTrickCards);
-    events.push({ type: 'PICKED_UP', seat: pickupSeat, cards: allTrickCards });
+    events.push({ type: 'PICKED_UP', seat: pickupSeat, cards: allTrickCards, plays: nextPlays, ledSuit });
     nextLeaderCandidate = pickupSeat;
   } else {
     // R1. NO CUT (everyone active followed suit): the player who played the highest card
@@ -201,7 +201,7 @@ export function applyMove(
 
     const winnerSeat = highestPlay.seat;
     nextDiscard.push(...allTrickCards);
-    events.push({ type: 'TRICK_WON', seat: winnerSeat, cards: allTrickCards });
+    events.push({ type: 'TRICK_WON', seat: winnerSeat, cards: allTrickCards, plays: nextPlays, ledSuit });
     nextLeaderCandidate = winnerSeat;
   }
 

@@ -4,27 +4,14 @@ import { socket } from '../socket';
 import { useStore } from '../store';
 import { CardView } from './CardView';
 import { CountdownRing } from './CountdownRing';
-import type { Card, Seat, Suit } from '../types';
+import type { Card, Seat, Suit, TrickPlay } from '../types';
+import { cardLabel, isRedSuit, SUIT_GLYPHS, SUIT_NAMES } from '../utils/cards';
 
 const SUIT_ORDER: Record<Suit, number> = {
   S: 0,
   H: 1,
   D: 2,
   C: 3,
-};
-
-const SUIT_NAMES: Record<Suit, string> = {
-  S: 'Spades ♠',
-  H: 'Hearts ♥',
-  D: 'Diamonds ♦',
-  C: 'Clubs ♣',
-};
-
-const SUIT_GLYPHS: Record<Suit, string> = {
-  S: '♠',
-  H: '♥',
-  D: '♦',
-  C: '♣',
 };
 
 export const TableScreen: React.FC = () => {
@@ -79,18 +66,13 @@ export const TableScreen: React.FC = () => {
     return counts;
   }, [sortedHand]);
 
-  // If filtered suit no longer exists in hand, reset to show all
-  React.useEffect(() => {
-    if (suitFilter && suitCounts[suitFilter] === 0) {
-      setSuitFilter(null);
-    }
-  }, [suitCounts, suitFilter]);
+  // If the filtered suit no longer exists in hand, fall back to showing all (derived, no effect needed)
+  const activeSuitFilter: Suit | null = suitFilter && suitCounts[suitFilter] > 0 ? suitFilter : null;
 
   const displayedCards = useMemo(() => {
-    if (!suitFilter) return sortedHand;
-    const filtered = sortedHand.filter(c => c.suit === suitFilter);
-    return filtered.length > 0 ? filtered : sortedHand;
-  }, [sortedHand, suitFilter]);
+    if (!activeSuitFilter) return sortedHand;
+    return sortedHand.filter(c => c.suit === activeSuitFilter);
+  }, [sortedHand, activeSuitFilter]);
 
   const displayedCount = displayedCards.length;
   const isMobile = typeof window !== 'undefined' && window.innerWidth <= 600;
@@ -118,23 +100,32 @@ export const TableScreen: React.FC = () => {
     return roomState.players.find(p => p.seat === currentTurnSeat) || null;
   }, [roomState, currentTurnSeat]);
 
-  // Pickup alert derived from lastEvents so players can see who cut and what was given
+  // Thola / pickup alert derived from lastEvents: explains who cut, with which card,
+  // who had to pick up (and why), and exactly which card came from whom.
   const pickupAlert = useMemo(() => {
     if (!lastEvents || lastEvents.length === 0 || !roomState) return null;
-    const cutEvent = lastEvents.find(e => e.type === 'CUT') as any;
-    const pickupEvent = lastEvents.find(e => e.type === 'PICKED_UP') as any;
+    const cutEvent = lastEvents.find(e => e.type === 'CUT');
+    const pickupEvent = lastEvents.find(e => e.type === 'PICKED_UP');
+    if (!pickupEvent || pickupEvent.type !== 'PICKED_UP') return null;
 
-    if (pickupEvent) {
-      const picker = roomState.players.find(p => p.seat === pickupEvent.seat);
-      const cutter = cutEvent ? roomState.players.find(p => p.seat === cutEvent.seat) : null;
-      return {
-        cutterName: cutter?.name,
-        pickerName: picker?.name || `Seat ${pickupEvent.seat + 1}`,
-        cards: (pickupEvent.cards || []) as Card[],
-      };
-    }
-    return null;
-  }, [lastEvents, roomState]);
+    const nameOf = (seat: Seat) =>
+      seat === mySeat ? 'You' : roomState.players.find(p => p.seat === seat)?.name || `Seat ${seat + 1}`;
+
+    const plays: TrickPlay[] =
+      pickupEvent.plays ?? pickupEvent.cards.map(card => ({ seat: -1, card }));
+    const ledSuit = pickupEvent.ledSuit ?? plays[0]?.card.suit ?? null;
+    const highestPlay = plays.find(p => p.seat === pickupEvent.seat && p.card.suit === ledSuit) || null;
+
+    return {
+      cutterName: cutEvent && cutEvent.type === 'CUT' ? nameOf(cutEvent.seat) : null,
+      cutCard: cutEvent && cutEvent.type === 'CUT' ? cutEvent.card : null,
+      pickerName: nameOf(pickupEvent.seat),
+      pickerIsMe: pickupEvent.seat === mySeat,
+      ledSuit,
+      highestCard: highestPlay?.card ?? null,
+      plays: plays.map(p => ({ ...p, name: p.seat >= 0 ? nameOf(p.seat) : '' })),
+    };
+  }, [lastEvents, roomState, mySeat]);
 
   const turnInstruction = useMemo(() => {
     if (!gameState) return 'Entering arena...';
@@ -475,7 +466,10 @@ export const TableScreen: React.FC = () => {
                       ) : (
                         gameState.trick.plays.map((play, playIdx) => {
                           const playerMeta = roomState.players.find(rp => rp.seat === play.seat);
-                          const isCutter = play.card.suit !== gameState.trick.ledSuit;
+                          const isOffSuit = play.card.suit !== gameState.trick.ledSuit;
+                          // In trick 1 an off-suit card is MAAF (exempt), not a Thola cut
+                          const isCutter = isOffSuit && !gameState.trick.isFirstTrick;
+                          const isMaaf = isOffSuit && gameState.trick.isFirstTrick;
 
                           return (
                             <motion.div
@@ -490,6 +484,7 @@ export const TableScreen: React.FC = () => {
                               <div className="played-by-tag">
                                 <span>{playerMeta?.name || `Seat ${play.seat + 1}`}</span>
                                 {isCutter && <span className="cut-badge">THOLA</span>}
+                                {isMaaf && <span className="cut-badge maaf-badge">MAAF</span>}
                               </div>
                               <CardView card={play.card} size="md" disabled />
                             </motion.div>
@@ -509,24 +504,43 @@ export const TableScreen: React.FC = () => {
                         exit={{ opacity: 0, scale: 0.9, y: -15 }}
                       >
                         <div className="pickup-banner-head">
-                          {pickupAlert.cutterName ? (
-                            <span className="thoko-tag">⚡ {pickupAlert.cutterName} THOLA!</span>
-                          ) : (
-                            <span className="thoko-tag">📥 Trick Resolved</span>
+                          <span className="thoko-tag">⚡ THOLA!</span>
+                          {pickupAlert.cutterName && pickupAlert.cutCard && (
+                            <span className="pickup-recipient-pill">
+                              <strong>{pickupAlert.cutterName}</strong>
+                              {pickupAlert.ledSuit ? ` had no ${SUIT_NAMES[pickupAlert.ledSuit]} and` : ''} cut with{' '}
+                              <span
+                                className={`pickup-inline-card ${isRedSuit(pickupAlert.cutCard.suit) ? 'card-red' : 'card-black'}`}
+                              >
+                                {cardLabel(pickupAlert.cutCard)}
+                              </span>
+                            </span>
                           )}
-                          <span className="pickup-recipient-pill">
-                            <strong>{pickupAlert.pickerName}</strong> picks up {pickupAlert.cards.length} cards
-                          </span>
+                        </div>
+                        <div className="pickup-explain">
+                          ➜ <strong>{pickupAlert.pickerName}</strong>{' '}
+                          {pickupAlert.highestCard && pickupAlert.ledSuit && (
+                            <>
+                              had the highest {SUIT_GLYPHS[pickupAlert.ledSuit]} (
+                              {cardLabel(pickupAlert.highestCard)}) and{' '}
+                            </>
+                          )}
+                          {pickupAlert.pickerIsMe ? 'pick up' : 'picks up'} all {pickupAlert.plays.length} cards:
                         </div>
                         <div className="pickup-cards-display">
-                          {pickupAlert.cards.map((c, i) => (
-                            <span
-                              key={i}
-                              className={`pickup-mini-card ${c.suit === 'H' || c.suit === 'D' ? 'card-red' : 'card-black'}`}
-                            >
-                              {c.id}
-                            </span>
-                          ))}
+                          {pickupAlert.plays.map((p, i) => {
+                            const isCutCard = pickupAlert.cutCard?.id === p.card.id;
+                            return (
+                              <span key={i} className={`pickup-card-chip ${isCutCard ? 'is-cut-card' : ''}`}>
+                                <span
+                                  className={`pickup-mini-card ${isRedSuit(p.card.suit) ? 'card-red' : 'card-black'}`}
+                                >
+                                  {cardLabel(p.card)}
+                                </span>
+                                {p.name && <span className="pickup-card-owner">{p.name}</span>}
+                              </span>
+                            );
+                          })}
                         </div>
                       </motion.div>
                     )}
@@ -618,7 +632,7 @@ export const TableScreen: React.FC = () => {
               <div className="suit-filter-nav">
                 <button
                   type="button"
-                  className={`suit-filter-pill ${!suitFilter ? 'active' : ''}`}
+                  className={`suit-filter-pill ${!activeSuitFilter ? 'active' : ''}`}
                   onClick={() => setSuitFilter(null)}
                 >
                   ALL ({sortedHand.length})
@@ -633,9 +647,9 @@ export const TableScreen: React.FC = () => {
                       key={s}
                       type="button"
                       className={`suit-filter-pill ${isRed ? 'suit-red' : 'suit-black'} ${
-                        suitFilter === s ? 'active' : ''
+                        activeSuitFilter === s ? 'active' : ''
                       } ${isLedSuit && isMyTurn ? 'suit-required-glow' : ''}`}
-                      onClick={() => setSuitFilter(suitFilter === s ? null : s)}
+                      onClick={() => setSuitFilter(activeSuitFilter === s ? null : s)}
                       title={`Filter ${SUIT_NAMES[s]}`}
                     >
                       <span className="suit-glyph">{SUIT_GLYPHS[s]}</span>

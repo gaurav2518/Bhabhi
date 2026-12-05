@@ -66,11 +66,20 @@ export interface Room {
   turnTimerSeconds: number; // 0 for no limit, or 30, 45, 60, 90 (default 60)
   chatMessages: ChatMessage[];
   knownVoids: Map<Seat, Set<string>>;
+  /** Increments on every applied move so clients can process each batch of events exactly once. */
+  eventSeq: number;
+  /** Trick number the last events belong to (state.trickNumber advances when a trick resolves). */
+  lastEventsTrick: number;
+  /** True while a just-completed trick is displayed before play continues. No moves accepted. */
+  trickPaused: boolean;
   turnTimer?: NodeJS.Timeout;
   turnDeadline?: number;
   botTurnTimer?: NodeJS.Timeout;
+  trickPauseTimer?: NodeJS.Timeout;
   emptyCleanupTimer?: NodeJS.Timeout;
 }
+
+const TRICK_PAUSE_MS = 1500;
 
 const rooms = new Map<string, Room>();
 const socketToRoom = new Map<string, { code: string; token: string }>();
@@ -109,7 +118,58 @@ function getRoomStatePayload(room: Room) {
 }
 
 function broadcastRoomState(room: Room) {
-  io.to(room.code).emit('room:state', getRoomStatePayload(room));
+  const payload = getRoomStatePayload(room);
+  // Seats are renumbered when someone leaves the lobby, so tell each player their current seat.
+  const seatedSockets: string[] = [];
+  for (const p of room.players) {
+    if (p.socketId) {
+      seatedSockets.push(p.socketId);
+      io.to(p.socketId).emit('room:state', { ...payload, yourSeat: p.seat });
+    }
+  }
+  io.to(room.code).except(seatedSockets).emit('room:state', payload);
+}
+
+function getEventsPayload(room: Room) {
+  return {
+    events: room.lastEvents,
+    eventSeq: room.eventSeq,
+    eventsTrickNumber: room.lastEventsTrick,
+  };
+}
+
+/** Removes a player from a lobby (waiting room), renumbering seats and keeping the host pointer valid. */
+function removeLobbyPlayer(room: Room, index: number) {
+  const removed = room.players[index];
+  if (!removed) return;
+  if (removed.disconnectTimeout) clearTimeout(removed.disconnectTimeout);
+  room.players.splice(index, 1);
+  room.players.forEach((p, idx) => {
+    p.seat = idx;
+  });
+  if (removed.seat === room.hostSeat) {
+    // Hand host to the first remaining human, falling back to seat 0
+    const nextHost = room.players.find(p => !p.isBot);
+    room.hostSeat = nextHost ? nextHost.seat : 0;
+  } else if (removed.seat < room.hostSeat) {
+    room.hostSeat -= 1;
+  }
+}
+
+function convertToBot(room: Room, player: RoomPlayer) {
+  player.isBot = true;
+  player.connected = false;
+  player.socketId = null;
+  player.name = `${player.name.replace(/\s*\(Bot\)$/, '')} (Bot)`;
+  // If it's this seat's turn (and we're not mid trick-display), restart the turn so the bot plays
+  if (
+    room.status === 'playing' &&
+    room.gameState &&
+    room.gameState.turnSeat === player.seat &&
+    !room.trickPaused
+  ) {
+    triggerTurn(room);
+  }
 }
 
 function broadcastGameState(room: Room) {
@@ -126,7 +186,7 @@ function broadcastGameState(room: Room) {
       io.to(player.socketId).emit('game:state', {
         gameState: publicView,
         legalCardIds,
-        events: room.lastEvents,
+        ...getEventsPayload(room),
         turnDeadline: room.turnDeadline,
       });
     }
@@ -136,7 +196,7 @@ function broadcastGameState(room: Room) {
   io.to(room.code).except(room.players.filter(p => !!p.socketId).map(p => p.socketId!)).emit('game:state', {
     gameState: getPublicView(room.gameState, null),
     legalCardIds: [],
-    events: room.lastEvents,
+    ...getEventsPayload(room),
     turnDeadline: room.turnDeadline,
   });
 }
@@ -144,36 +204,37 @@ function broadcastGameState(room: Room) {
 function broadcastGameStateWithTrick(
   room: Room,
   overridePlays: TrickPlay[],
-  overrideLedSuit: Suit | null
+  overrideLedSuit: Suit | null,
+  overrideIsFirstTrick: boolean
 ) {
   if (!room.gameState) return;
 
+  const withTrick = (seat: Seat | null) => {
+    const view = getPublicView(room.gameState!, seat);
+    view.trick = {
+      ...view.trick,
+      plays: overridePlays,
+      ledSuit: overrideLedSuit,
+      isFirstTrick: overrideIsFirstTrick,
+    };
+    return view;
+  };
+
   for (const player of room.players) {
     if (player.socketId) {
-      const publicView = getPublicView(room.gameState, player.seat);
-      publicView.trick.plays = overridePlays;
-      publicView.trick.ledSuit = overrideLedSuit;
-
       io.to(player.socketId).emit('game:state', {
-        gameState: publicView,
+        gameState: withTrick(player.seat),
         legalCardIds: [], // pause: no inputs allowed
-        events: room.lastEvents,
+        ...getEventsPayload(room),
         turnDeadline: undefined,
       });
     }
   }
 
   io.to(room.code).except(room.players.filter(p => !!p.socketId).map(p => p.socketId!)).emit('game:state', {
-    gameState: {
-      ...getPublicView(room.gameState, null),
-      trick: {
-        ...room.gameState.trick,
-        plays: overridePlays,
-        ledSuit: overrideLedSuit,
-      },
-    },
+    gameState: withTrick(null),
     legalCardIds: [],
-    events: room.lastEvents,
+    ...getEventsPayload(room),
     turnDeadline: undefined,
   });
 }
@@ -215,6 +276,11 @@ function clearRoomTimers(room: Room) {
     clearTimeout(room.botTurnTimer);
     room.botTurnTimer = undefined;
   }
+  if (room.trickPauseTimer) {
+    clearTimeout(room.trickPauseTimer);
+    room.trickPauseTimer = undefined;
+  }
+  room.trickPaused = false;
 }
 
 function checkEmptyRoom(room: Room) {
@@ -257,7 +323,7 @@ function triggerTurn(room: Room) {
   }
 
   if (player.isBot) {
-    // Bot plays after 700ms
+    // Bot plays after a short delay
     room.botTurnTimer = setTimeout(() => {
       executeBotMove(room, turnSeat);
     }, BOT_DELAY_MS);
@@ -281,11 +347,15 @@ function executeMove(room: Room, seat: Seat, cardId: string) {
   if (!room.gameState) return;
 
   const trickBefore = room.gameState.trick;
+  const trickNumberBefore = room.gameState.trickNumber;
   const playedCard = room.gameState.players[seat]?.hand.find(c => c.id === cardId);
 
   const result = applyMove(room.gameState, seat, cardId);
+  clearRoomTimers(room);
   room.gameState = result.state;
   room.lastEvents = result.events;
+  room.eventSeq += 1;
+  room.lastEventsTrick = trickNumberBefore;
 
   const isCut = result.events.some(e => e.type === 'CUT');
   const isTrickWon = result.events.some(e => e.type === 'TRICK_WON');
@@ -309,15 +379,18 @@ function executeMove(room: Room, seat: Seat, cardId: string) {
 
   if (room.gameState.phase === 'finished') {
     room.status = 'finished';
-    clearRoomTimers(room);
+    room.turnDeadline = undefined;
 
     if (isTrickEnd) {
-      broadcastGameStateWithTrick(room, completedPlays, completedLedSuit);
-      setTimeout(() => {
+      broadcastGameStateWithTrick(room, completedPlays, completedLedSuit, trickBefore.isFirstTrick);
+      room.trickPaused = true;
+      room.trickPauseTimer = setTimeout(() => {
+        room.trickPauseTimer = undefined;
+        room.trickPaused = false;
         broadcastGameState(room);
         broadcastRoomState(room);
         broadcastGameOver(room);
-      }, 1500); // 1.5 seconds wait time as requested
+      }, TRICK_PAUSE_MS);
     } else {
       broadcastGameState(room);
       broadcastRoomState(room);
@@ -327,19 +400,22 @@ function executeMove(room: Room, seat: Seat, cardId: string) {
   }
 
   if (isTrickEnd) {
-    // Show completed trick & pickup for 1.5s before clearing and proceeding
-    broadcastGameStateWithTrick(room, completedPlays, completedLedSuit);
-    room.botTurnTimer = setTimeout(() => {
-      broadcastGameState(room);
+    // Show completed trick & pickup briefly before clearing and proceeding.
+    // Uses its own timer + flag so reconnects/leaves can't cancel it and stall the game.
+    broadcastGameStateWithTrick(room, completedPlays, completedLedSuit, trickBefore.isFirstTrick);
+    room.trickPaused = true;
+    room.trickPauseTimer = setTimeout(() => {
+      room.trickPauseTimer = undefined;
+      room.trickPaused = false;
       triggerTurn(room);
-    }, 1500); // 1.5 seconds wait time as requested
+    }, TRICK_PAUSE_MS);
   } else {
     triggerTurn(room);
   }
 }
 
 function executeBotMove(room: Room, seat: Seat) {
-  if (!room.gameState || room.gameState.phase === 'finished') return;
+  if (!room.gameState || room.gameState.phase === 'finished' || room.trickPaused) return;
   if (room.gameState.turnSeat !== seat) return;
 
   const legal = getLegalMoves(room.gameState, seat);
@@ -350,7 +426,7 @@ function executeBotMove(room: Room, seat: Seat) {
 }
 
 function executeTimeoutMove(room: Room, seat: Seat) {
-  if (!room.gameState || room.gameState.phase === 'finished') return;
+  if (!room.gameState || room.gameState.phase === 'finished' || room.trickPaused) return;
   if (room.gameState.turnSeat !== seat) return;
 
   const legal = getLegalMoves(room.gameState, seat);
@@ -398,6 +474,9 @@ io.on('connection', (socket: Socket) => {
         },
       ],
       knownVoids: new Map(),
+      eventSeq: 0,
+      lastEventsTrick: 1,
+      trickPaused: false,
     };
 
     rooms.set(code, room);
@@ -444,14 +523,6 @@ io.on('connection', (socket: Socket) => {
         socket.join(code);
         checkEmptyRoom(room);
 
-        // If it was this player's turn, cancel any pending bot move timer
-        if (room.status === 'playing' && room.gameState && room.gameState.turnSeat === existingPlayer.seat) {
-          if (room.botTurnTimer) {
-            clearTimeout(room.botTurnTimer);
-            room.botTurnTimer = undefined;
-          }
-        }
-
         const res = { ok: true, code, token: existingPlayer.token, seat: existingPlayer.seat };
         if (typeof callback === 'function') callback(res);
         socket.emit('room:joined', res);
@@ -459,7 +530,13 @@ io.on('connection', (socket: Socket) => {
 
         broadcastRoomState(room);
         if (room.status === 'playing' && room.gameState) {
-          broadcastGameState(room);
+          if (room.gameState.turnSeat === existingPlayer.seat && !room.trickPaused) {
+            // It's their turn: restart the turn so a pending bot/fallback move is replaced by a human timer
+            triggerTurn(room);
+          } else if (!room.trickPaused) {
+            broadcastGameState(room);
+          }
+          // While a trick is on display, the pause timer will broadcast shortly.
         } else if (room.status === 'finished' && room.gameState) {
           broadcastGameState(room);
           broadcastGameOver(room);
@@ -581,10 +658,7 @@ io.on('connection', (socket: Socket) => {
       return;
     }
 
-    room.players.splice(botIndex, 1);
-    room.players.forEach((p, idx) => {
-      p.seat = idx;
-    });
+    removeLobbyPlayer(room, botIndex);
 
     broadcastRoomState(room);
     if (typeof callback === 'function') callback({ ok: true });
@@ -642,9 +716,12 @@ io.on('connection', (socket: Socket) => {
       return;
     }
 
+    clearRoomTimers(room);
     room.gameState = createGame(room.players.length, Date.now());
     room.status = 'playing';
     room.lastEvents = [];
+    room.eventSeq += 1;
+    room.lastEventsTrick = 1;
     room.knownVoids = new Map();
 
     broadcastRoomState(room);
@@ -672,8 +749,13 @@ io.on('connection', (socket: Socket) => {
       return;
     }
 
+    if (room.trickPaused) {
+      if (typeof callback === 'function') callback({ ok: false, error: 'Trick is resolving, wait a moment' });
+      return;
+    }
+
     if (room.gameState.turnSeat !== player.seat) {
-      socket.emit('error', { message: `Not your turn (current turn: Seat ${room.gameState.turnSeat})` });
+      socket.emit('error', { message: `Not your turn (current turn: Seat ${room.gameState.turnSeat + 1})` });
       if (typeof callback === 'function') callback({ ok: false, error: 'Not your turn' });
       return;
     }
@@ -687,7 +769,6 @@ io.on('connection', (socket: Socket) => {
     }
 
     try {
-      clearRoomTimers(room);
       executeMove(room, player.seat, payload.cardId);
       if (typeof callback === 'function') callback({ ok: true });
     } catch (err) {
@@ -717,9 +798,12 @@ io.on('connection', (socket: Socket) => {
       return;
     }
 
+    clearRoomTimers(room);
     room.gameState = createGame(room.players.length, Date.now());
     room.status = 'playing';
     room.lastEvents = [];
+    room.eventSeq += 1;
+    room.lastEventsTrick = 1;
     room.knownVoids = new Map();
 
     broadcastRoomState(room);
@@ -742,24 +826,14 @@ io.on('connection', (socket: Socket) => {
     if (playerIndex !== -1) {
       const player = room.players[playerIndex]!;
       if (room.status === 'waiting') {
-        room.players.splice(playerIndex, 1);
-        room.players.forEach((p, idx) => {
-          p.seat = idx;
-        });
-        if (room.hostSeat === player.seat) {
-          room.hostSeat = 0;
-        } else if (room.hostSeat > player.seat) {
-          room.hostSeat -= 1;
-        }
+        removeLobbyPlayer(room, playerIndex);
       } else {
-        player.connected = false;
-        player.socketId = null;
-        // Convert to bot immediately so other players aren't blocked waiting
-        player.isBot = true;
-        player.name = `${player.name.replace(/\s*\(Bot\)$/, '')} (Bot)`;
-        if (room.gameState && room.gameState.turnSeat === player.seat) {
-          triggerTurn(room);
+        if (player.disconnectTimeout) {
+          clearTimeout(player.disconnectTimeout);
+          player.disconnectTimeout = undefined;
         }
+        // Convert to bot immediately so other players aren't blocked waiting
+        convertToBot(room, player);
       }
     }
 
@@ -813,33 +887,30 @@ io.on('connection', (socket: Socket) => {
     const player = room.players.find(p => p.token === meta.token);
     if (!player) return;
 
+    // The player may already have reconnected on a newer socket (e.g. tab switch);
+    // a late disconnect from the old socket must not mark them offline.
+    if (player.socketId !== socket.id) return;
+
     player.connected = false;
     player.socketId = null;
 
     broadcastRoomState(room);
     checkEmptyRoom(room);
 
-    // Hold seat for 120 seconds
+    // Hold seat before converting to a bot / removing from the lobby
+    if (player.disconnectTimeout) clearTimeout(player.disconnectTimeout);
     player.disconnectTimeout = setTimeout(() => {
+      player.disconnectTimeout = undefined;
+      if (player.connected) return;
       if (room.status === 'playing') {
-        // Convert to bot permanently
-        player.isBot = true;
-        player.name = `${player.name} (Bot)`;
+        // Convert to bot so the game keeps moving (the player can still reclaim the seat)
+        convertToBot(room, player);
         broadcastRoomState(room);
-        if (room.gameState && room.gameState.turnSeat === player.seat) {
-          triggerTurn(room);
-        }
       } else if (room.status === 'waiting') {
         // Remove from lobby
         const idx = room.players.findIndex(p => p.token === player.token);
         if (idx !== -1) {
-          room.players.splice(idx, 1);
-          room.players.forEach((p, i) => {
-            p.seat = i;
-          });
-          if (room.hostSeat >= room.players.length) {
-            room.hostSeat = 0;
-          }
+          removeLobbyPlayer(room, idx);
           broadcastRoomState(room);
           checkEmptyRoom(room);
         }

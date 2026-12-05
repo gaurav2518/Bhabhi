@@ -122,13 +122,8 @@ export function getDealerChatbotReply(
   }
 
   // 7. Greetings
-  if (
-    q.includes('hello') ||
-    q.includes('hi') ||
-    q.includes('hey') ||
-    q.includes('namaste') ||
-    q.includes('pranam')
-  ) {
+  // Word-boundary match so words like "this"/"which" don't count as a greeting
+  if (/(hello|hi|hey|namaste|pranam)/.test(q)) {
     return `Namaste ${senderName}! 👑 Welcome to the Bhabhi arena. Ask me anytime for rules, card counts, or advice!`;
   }
 
@@ -137,7 +132,7 @@ export function getDealerChatbotReply(
     return `Arey bhai, jo end tak cards sambhal ke baithega wahi Bhabhi banega! Khel pe dhyan do! 😉`;
   }
 
-  if (q.includes('gg') || q.includes('well played') || q.includes('shabash')) {
+  if (/gg/.test(q) || q.includes('well played') || q.includes('shabash')) {
     return `Shabash ${senderName}! Great spirit! Let's see who clears their hand next! 🃏`;
   }
 

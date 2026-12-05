@@ -16,6 +16,7 @@ import {
   playPickupSound,
   playWinSound,
 } from './utils/sound';
+import { cardLabel, SUIT_NAMES } from './utils/cards';
 
 export interface HistoryEntry {
   id: string;
@@ -35,6 +36,8 @@ interface AppStore {
   gameState: PublicGameState | null;
   legalCardIds: string[];
   lastEvents: GameEvent[];
+  /** Sequence id of the last event batch processed, so re-sent events aren't logged/played twice. */
+  lastEventSeq: number | null;
   turnDeadline: number | undefined;
   gameOver: GameOverData | null;
 
@@ -59,7 +62,9 @@ interface AppStore {
     gameState: PublicGameState | null,
     legalCardIds: string[],
     events: GameEvent[],
-    turnDeadline?: number
+    turnDeadline?: number,
+    eventSeq?: number,
+    eventsTrickNumber?: number
   ) => void;
   setGameOver: (data: GameOverData | null) => void;
   addToast: (message: string, type?: ToastItem['type']) => void;
@@ -90,6 +95,7 @@ export const useStore = create<AppStore>((set, get) => ({
   gameState: null,
   legalCardIds: [],
   lastEvents: [],
+  lastEventSeq: null,
   turnDeadline: undefined,
   gameOver: null,
 
@@ -153,29 +159,61 @@ export const useStore = create<AppStore>((set, get) => ({
       roomState: null,
       gameState: null,
       legalCardIds: [],
+      lastEvents: [],
+      lastEventSeq: null,
       gameOver: null,
       historyLogs: [],
+      chatMessages: [],
+      unreadChatCount: 0,
     });
   },
 
   setRoomState: (state: RoomState | null) => {
-    set({ roomState: state });
+    const prev = get().roomState;
+    const updates: Partial<AppStore> = { roomState: state };
+
+    // Seats get renumbered when someone leaves the lobby: keep our own seat in sync
+    if (state && typeof state.yourSeat === 'number' && state.yourSeat !== get().mySeat) {
+      localStorage.setItem(LOCAL_SEAT_KEY, String(state.yourSeat));
+      updates.mySeat = state.yourSeat;
+    }
+
+    // A new match (start or rematch) begins: reset the per-game log
+    if (state?.status === 'playing' && prev && prev.status !== 'playing') {
+      updates.historyLogs = [];
+      updates.lastEvents = [];
+    }
+    set(updates);
   },
 
   setGameState: (
     gameState: PublicGameState | null,
     legalCardIds: string[],
     events: GameEvent[],
-    turnDeadline?: number
+    turnDeadline?: number,
+    eventSeq?: number,
+    eventsTrickNumber?: number
   ) => {
-    const roomState = get().roomState;
+    const { roomState, mySeat, lastEventSeq } = get();
+
+    // The server re-sends the latest events with every state update (trick pause, next turn,
+    // reconnects). Only log them / play sounds the first time we see this batch.
+    const isNewBatch = eventSeq === undefined || eventSeq !== lastEventSeq;
+    if (!isNewBatch) {
+      set({ gameState, legalCardIds, turnDeadline });
+      return;
+    }
     const getName = (seat: Seat) => {
+      if (seat === mySeat) return 'You';
       const p = roomState?.players.find(x => x.seat === seat);
       return p ? p.name : `Seat ${seat + 1}`;
     };
 
-    const currentTrick = gameState?.trickNumber || 1;
+    // Trick number the events belong to (the state's trickNumber has already advanced
+    // if this move completed a trick).
+    const currentTrick = eventsTrickNumber ?? gameState?.trickNumber ?? 1;
     const newLogs: HistoryEntry[] = [];
+    const cutEvent = events.find(ev => ev.type === 'CUT');
 
     for (const e of events) {
       const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -184,14 +222,15 @@ export const useStore = create<AppStore>((set, get) => ({
         newLogs.push({
           id: Math.random().toString(36).substring(2, 9),
           trickNumber: currentTrick,
-          text: `${getName(e.seat)} played ${e.card.id}`,
+          text: `${getName(e.seat)} played ${cardLabel(e.card)}`,
           type: 'play',
           timestamp: nowStr,
         });
       } else if (e.type === 'CUT') {
         playCutSound();
-        const msg = `⚡ ${getName(e.seat)} gave Thola with ${e.card.id}!`;
-        // No right-side popup toast on Thola to keep the table screen clean and uncluttered
+        const pickup = events.find(ev => ev.type === 'PICKED_UP');
+        const ledName = pickup && pickup.type === 'PICKED_UP' && pickup.ledSuit ? SUIT_NAMES[pickup.ledSuit] : 'the led suit';
+        const msg = `⚡ THOLA! ${getName(e.seat)} had no ${ledName} and cut with ${cardLabel(e.card)}`;
         newLogs.push({
           id: Math.random().toString(36).substring(2, 9),
           trickNumber: currentTrick,
@@ -201,8 +240,18 @@ export const useStore = create<AppStore>((set, get) => ({
         });
       } else if (e.type === 'PICKED_UP') {
         playPickupSound();
-        const msg = `📥 ${getName(e.seat)} picked up ${e.cards.length} card(s)!`;
-        // No right-side popup toast on pickup
+        const plays = e.plays ?? [];
+        const highest = plays.find(p => p.seat === e.seat && p.card.suit === e.ledSuit);
+        const reason = highest ? ` (highest ${SUIT_NAMES[e.ledSuit]}: ${cardLabel(highest.card)})` : '';
+        const cardList = plays.length > 0
+          ? plays
+              .map(p => `${cardLabel(p.card)} (${getName(p.seat)})`)
+              .join(', ')
+          : e.cards.map(cardLabel).join(', ');
+        const who = e.seat === mySeat ? 'You' : getName(e.seat);
+        const verb = e.seat === mySeat ? 'pick up' : 'picks up';
+        const cutter = cutEvent && cutEvent.type === 'CUT' ? ` because ${getName(cutEvent.seat)} gave Thola` : '';
+        const msg = `📥 ${who}${reason} ${verb} all ${e.cards.length} cards${cutter}: ${cardList}`;
         newLogs.push({
           id: Math.random().toString(36).substring(2, 9),
           trickNumber: currentTrick,
@@ -212,7 +261,9 @@ export const useStore = create<AppStore>((set, get) => ({
         });
       } else if (e.type === 'TRICK_WON') {
         playWinSound();
-        const msg = `🏆 ${getName(e.seat)} won Trick #${currentTrick}!`;
+        const winning = e.plays?.find(p => p.seat === e.seat);
+        const withCard = winning ? ` with ${cardLabel(winning.card)}` : '';
+        const msg = `🏆 ${getName(e.seat)} won Trick #${currentTrick}${withCard} — ${e.cards.length} cards discarded`;
         newLogs.push({
           id: Math.random().toString(36).substring(2, 9),
           trickNumber: currentTrick,
@@ -221,7 +272,7 @@ export const useStore = create<AppStore>((set, get) => ({
           timestamp: nowStr,
         });
       } else if (e.type === 'PLAYER_OUT') {
-        const msg = `🎉 ${getName(e.seat)} is SAFE and OUT (Finish #${e.finishPosition})!`;
+        const msg = `🎉 ${getName(e.seat)} ${e.seat === mySeat ? 'are' : 'is'} SAFE (Finish #${e.finishPosition})!`;
         newLogs.push({
           id: Math.random().toString(36).substring(2, 9),
           trickNumber: currentTrick,
@@ -236,8 +287,9 @@ export const useStore = create<AppStore>((set, get) => ({
       gameState,
       legalCardIds,
       lastEvents: events,
+      lastEventSeq: eventSeq ?? null,
       turnDeadline,
-      historyLogs: [...state.historyLogs, ...newLogs],
+      historyLogs: [...state.historyLogs, ...newLogs].slice(-400),
     }));
   },
 

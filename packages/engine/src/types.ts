@@ -49,8 +49,8 @@ export interface GameState {
 export type GameEvent =
   | { type: 'CARD_PLAYED'; seat: Seat; card: Card }
   | { type: 'CUT'; seat: Seat; card: Card }
-  | { type: 'TRICK_WON'; seat: Seat; cards: Card[] }
-  | { type: 'PICKED_UP'; seat: Seat; cards: Card[] }
+  | { type: 'TRICK_WON'; seat: Seat; cards: Card[]; plays: TrickPlay[]; ledSuit: Suit }
+  | { type: 'PICKED_UP'; seat: Seat; cards: Card[]; plays: TrickPlay[]; ledSuit: Suit }
   | { type: 'PLAYER_OUT'; seat: Seat; finishPosition: number }
   | { type: 'GAME_OVER'; bhabhiSeat: Seat | null; isDraw: boolean };
 
